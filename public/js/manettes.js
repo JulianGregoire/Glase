@@ -1,0 +1,48 @@
+// Manettes. Chaque modèle arrive au navigateur avec ses propres numéros de boutons : on ramène tout à des positions
+// (s bas, e droite, w gauche, n haut, l r zl zr, moins plus…), puis aux actions du jeu.
+// Ordres bruts vérifiés dans SDL_GameControllerDB et le pilote Switch 2 de SDL (licence zlib, Sam Lantinga et contributeurs) ; table réduite et réécrite pour ce jeu.
+const suite = (...n) => Object.fromEntries(n.map((k, i) => [k, i]).filter(([k]) => k));
+const F = {
+  std: { b: suite('s', 'e', 'w', 'n', 'l', 'r', 'zl', 'zr', 'moins', 'plus', 'ls', 'rs', 'dh', 'db', 'dg', 'dd', 'home', 'capture') },
+  sw2: { b: suite('s', 'e', 'w', 'n', 'r', 'zr', 'plus', 'rs', 'db', 'dd', 'dg', 'dh', 'l', 'zl', 'moins', 'ls', 'home', 'capture', 'gr', 'gl', 'c'), ax: [0, 1, 1, -1], ech: .8 }, // Pro Controller 2 : le stick monte dans l'autre sens
+  jcg: { b: suite('db', 'dd', 'dg', 'dh', 'l', 'zl', 'moins', 'ls', 'capture'), ax: [0, 1, 1, -1], ech: .8 }, jcd: { b: suite('s', 'e', 'w', 'n', 'r', 'zr', 'plus', 'rs', 'home'), ax: [0, 1, 1, -1], ech: .8, droit: 1 }, // Joy-Con 2 gauche, droit
+  gc: { b: { w: 0, s: 1, n: 2, e: 3, zr: 4, r: 5, plus: 6, db: 8, dd: 9, dg: 10, dh: 11, zl: 12, l: 13, home: 16, capture: 17, c: 20 }, ax: [0, 1, 1, -1], ech: .8 },
+  sw1: { b: suite('s', 'e', 'w', 'n', 'l', 'r', 'zl', 'zr', 'moins', 'plus', 'ls', 'rs', 'home', 'capture'), croix: 1 }, fil: { b: suite('w', 's', 'e', 'n', 'l', 'r', 'zl', 'zr', 'moins', 'plus', 'ls', 'rs', 'home', 'capture'), croix: 1 }, // Switch filaires : Hori, PowerA, PDP
+  ps: { b: suite('w', 's', 'e', 'n', 'l', 'r', 'zl', 'zr', 'moins', 'plus', 'ls', 'rs', 'home'), croix: 1 }, xi: { b: suite('s', 'e', 'w', 'n', 'l', 'r', 'moins', 'plus', 'ls', 'rs'), croix: 1 }, andr: { b: suite('s', 'e', 0, 'w', 'n', 0, 'l', 'r', 'zl', 'zr', 'moins', 'plus', 'home', 'ls', 'rs'), croix: 1 } };
+const ic = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`, D = { dh: '↑', db: '↓', dg: '←', dd: '→' };
+const SW = { s: 'B', e: 'A', w: 'Y', n: 'X', l: 'L', r: 'R', zl: 'ZL', zr: 'ZR', moins: '−', plus: '+', ls: 'Stick G', rs: 'Stick D', home: 'Home', capture: 'Capture', gr: 'GR', gl: 'GL', c: 'C', ...D };
+export const NOMS = { sw2: SW, sw: SW, gc: { ...SW, s: 'A', e: 'X', w: 'B', n: 'Y', zr: 'Z', plus: 'Start' }, xbox: { s: 'A', e: 'B', w: 'X', n: 'Y', l: 'LB', r: 'RB', zl: 'LT', zr: 'RT', moins: 'Vue', plus: 'Menu', ls: 'L3', rs: 'R3', home: 'Xbox', capture: 'Partage', ...D }, ps: { s: ic('M5 5l14 14M19 5L5 19'), e: ic('M12 3.500a8.500 8.500 0 100 17 8.500 8.500 0 000-17z'), w: ic('M4.500 4.500h15v15h-15z'), n: ic('M12 4l9 15.500H3z'), l: 'L1', r: 'R1', zl: 'L2', zr: 'R2', moins: 'Create', plus: 'Options', ls: 'L3', rs: 'R3', home: 'PS', capture: 'Pavé', ...D } };
+export const TYPES = [['auto', 'Auto'], ['sw2', 'Switch 2'], ['sw', 'Switch'], ['xbox', 'Xbox'], ['ps', 'PlayStation']];
+export const ACTIONS = [['saut', 'Sauter'], ['course', 'Courir'], ['bas', 'Se baisser'], ['prise', 'Attraper'], ['flamme', 'Flamme, grelot'], ['pause', 'Pause']];
+const DEF = { saut: ['s'], course: ['w', 'ls'], bas: ['e', 'zl'], prise: ['zr', 'r'], flamme: ['n', 'l'], pause: ['plus'] };
+const vp = id => { let m = /Vendor:\s*([0-9a-f]{1,4}).*?Product:\s*([0-9a-f]{1,4})/i.exec(id) || /^([0-9a-f]{1,4})-([0-9a-f]{1,4})-/i.exec(id); return m ? [m[1].toLowerCase().padStart(4, '0'), m[2].toLowerCase().padStart(4, '0')] : ['', '']; };
+const cl1 = v => Math.max(-1, Math.min(1, v));
+export class Manettes {
+  constructor(garde) { this.garde = garde; this.type = garde.lit('manette', 'auto'); if (!TYPES.some(t => t[0] === this.type)) this.type = 'auto'; this.cal = garde.lit('manette_cal', {}) || {}; this.act = { ...DEF, ...(garde.lit('manette_act', {}) || {}) }; this.e = new Map(); this.actif = null; this.version = 0; this.r = { x: 0, z: 0, b: new Set(), neufs: [], axes: [] }; }
+  // --- réglages
+  choisis(t) { this.type = t; this.garde.met('manette', t); this.version++; }
+  calibre(id, c) { if (c) this.cal[id] = c; else delete this.cal[id]; this.garde.met('manette_cal', this.cal); this.version++; }
+  // donne la touche n à l'action a ; l'action qui l'avait en premier reçoit l'ancienne : un échange, jamais d'action sans touche
+  donne(a, n) { const vieux = this.act[a][0], N = {}; if (n === vieux) return; for (const k in this.act) { const L = this.act[k]; N[k] = k === a ? [n, ...L.filter(x => x !== n && x !== vieux)] : L[0] === n ? [vieux, ...L.slice(1)] : L.filter(x => x !== n); } this.act = N; this.garde.met('manette_act', N); this.version++; }
+  origine() { this.act = { ...DEF }; this.garde.met('manette_act', {}); if (this.actif) delete this.cal[this.actif.id]; this.garde.met('manette_cal', this.cal); this.version++; }
+  // --- reconnaissance
+  genre(id = this.actif ? this.actif.id : '') { if (this.type !== 'auto') return this.type; const [v, p] = vp(id); if (p === '2073' && v === '057e') return 'gc'; if (v === '057e' || /nintendo|switch|joy-?con|pro controller/i.test(id)) return ['2069', '2066', '2067'].includes(p) || /switch ?2|controller 2|con 2/i.test(id) ? 'sw2' : 'sw'; if (v === '054c' || /sony|playstation|dual ?(shock|sense)|^wireless controller|ps[345]/i.test(id)) return 'ps'; if (['0f0d', '0e6f', '20d6'].includes(v) && !/xbox|xinput/i.test(id)) return 'sw'; return 'xbox'; }
+  format(g) { const [v, p] = vp(g.id), t = this.type; let f = F.std; if (g.mapping !== 'standard') { const n = g.buttons.length; f = v === '057e' ? { '2069': F.sw2, '2067': F.jcg, '2066': F.jcd, '2073': F.gc, '2009': F.sw1 }[p] : null; if (!f) f = t === 'sw2' ? (n >= 19 ? F.sw2 : F.fil) : t === 'sw' ? F.fil : t === 'ps' ? F.ps : t === 'xbox' ? (n <= 11 ? F.xi : n >= 16 ? F.std : F.andr) : v === '054c' ? F.ps : ['0f0d', '0e6f', '20d6'].includes(v) ? F.fil : v === '2dc8' ? F.andr : this.genre(g.id) === 'sw2' && n >= 19 ? F.sw2 : F.std; }
+    const c = this.cal[g.id]; if (!c) return f; const pris = new Set(Object.values(c.b)), b = Object.fromEntries(Object.entries(f.b).filter(([k, i]) => !(k in c.b) && !pris.has(i))); return { ...f, b: { ...b, ...c.b }, ax: c.ax || f.ax, ech: c.ax ? c.ech || 1 : f.ech }; }
+  nomPad() { if (!this.actif) return null; return this.actif.id.replace(/\(.*$/, '').replace(/^[0-9a-f]{1,4}-[0-9a-f]{1,4}-/i, '').replace(/extended gamepad/i, '').trim().slice(0, 34) || 'Manette'; }
+  nomType(t = this.genre()) { return { sw2: 'Switch 2', sw: 'Switch', gc: 'GameCube', xbox: 'Xbox', ps: 'PlayStation' }[t]; }
+  nom(n) { return n[0] === '#' ? 'n° ' + (+n.slice(1) + 1) : NOMS[this.genre()][n] || n; }
+  // le nom de la touche d'une action, tel qu'il est écrit sur la manette en main
+  touche(a) { const f = this.actif && this.actif.f, L = this.act[a]; return this.nom((f && L.find(n => n[0] === '#' || n in f.b)) || L[0]); }
+  nintendo() { return ['sw', 'sw2'].includes(this.genre()); }
+  // --- lecture : toutes les manettes branchées s'additionnent (deux Joy-Con font une manette)
+  lis() { const r = this.r = { x: 0, z: 0, b: new Set(), neufs: [], axes: [], a: {}, n: 0 }; let L = []; try { L = navigator.getGamepads ? [...navigator.getGamepads()].filter(g => g && g.connected !== false && g.buttons && g.buttons.length) : []; } catch { return r; } r.n = L.length; if (!L.length) { if (this.actif) { this.actif = null; this.version++; } this.e.clear(); return r; }
+    const vus = new Set(L.map(g => g.index)); for (const k of this.e.keys()) if (!vus.has(k)) this.e.delete(k); if (this.actif && !L.some(g => g.id === this.actif.id)) { this.actif = null; this.version++; }
+    for (const g of L) { let e = this.e.get(g.index); if (!e || e.id !== g.id) { e = { id: g.id, c: g.axes.map(v => Math.abs(v) < .16 ? v : Math.abs(v) < .3 ? 0 : null), b: [] }; this.e.set(g.index, e); } if (e.v !== this.version) { e.v = this.version; e.f = this.format(g); e.inv = Object.fromEntries(Object.entries(e.f.b).map(([k, i]) => [i, k])); } const f = e.f; let touche = false;
+      g.axes.forEach((v, i) => { if (e.c[i] === null && Math.abs(v) < .3) e.c[i] = 0; }); const A = i => e.c[i] == null || g.axes[i] == null ? 0 : g.axes[i] - e.c[i];
+      g.buttons.forEach((q, i) => { const on = typeof q === 'number' ? q > .5 : q.pressed || q.value > .5; const n = e.inv[i] || '#' + i; if (on) { r.b.add(n); if (!e.b[i]) { r.neufs.push({ g, i, n }); touche = true; } } e.b[i] = on; });
+      const [ix, sx, iz, sz] = f.ax || [0, 1, 1, 1], ech = f.ech || 1; let x = cl1(A(ix) * sx / ech), z = cl1(A(iz) * sz / ech); const m = Math.hypot(x, z); if (m < .22) x = z = 0; else { const k = Math.min(1, (m - .22) / .66) / m; x *= k; z *= k; if (Math.abs(z) < .24 * Math.abs(x)) z = 0; }
+      if (f.droit && L.length > 1) x = z = 0; r.axes.push({ g, e, A }); let cx = 0, cz = 0; if (f.croix) { const a = g.axes; if (a.length >= 10) { const h = [-1, -5 / 7, -3 / 7, -1 / 7, 1 / 7, 3 / 7, 5 / 7, 1].findIndex(v => Math.abs(v - a[9]) < .06); if (h >= 0) { cx = [0, 1, 1, 1, 0, -1, -1, -1][h]; cz = [-1, -1, 0, 1, 1, 1, 0, -1][h]; } } else if (a.length >= 8) { cx = Math.round(A(6)); cz = Math.round(A(7)); } if (cx > 0) r.b.add('dd'); if (cx < 0) r.b.add('dg'); if (cz > 0) r.b.add('db'); if (cz < 0) r.b.add('dh'); }
+      r.x += x; r.z += z; if (Math.hypot(x, z) > .4 || cx || cz) touche = true; if (touche || !this.actif) { if (!this.actif || this.actif.id !== g.id) { this.actif = { id: g.id, f }; this.version++; } if (touche) r.touche = true; } if (this.actif && this.actif.id === g.id) this.actif.f = f; }
+    const b = r.b; r.sx = r.x; r.sz = r.z; r.x += (b.has('dd') ? 1 : 0) - (b.has('dg') ? 1 : 0); r.z += (b.has('db') ? 1 : 0) - (b.has('dh') ? 1 : 0); r.x = cl1(r.x); r.z = cl1(r.z); for (const k in this.act) r.a[k] = this.act[k].some(n => b.has(n)); return r; }
+}

@@ -1,0 +1,9 @@
+{
+  // Glaise (Worker et dépôt « glase ») : un site de fichiers fixes, servi par Cloudflare Workers.
+  // Chaque envoi sur la branche main remet le jeu en ligne (npx wrangler deploy).
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "glase",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public" }
+}
